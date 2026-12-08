@@ -4,12 +4,16 @@
 
 GlassWeather 是一个 Windows 通知区天气小工具。平时只显示带单位的气温，不占桌面；轻点温度，一张随背景变色的玻璃卡片在任务栏旁展开。当天高低温、逐小时气温曲线和接下来几小时的降雨概率，都在这一张卡片里。
 
-<p>
-  <img src="docs/light.png" width="300" alt="浅色背景下的天气卡：当前气温、当日温度曲线和降雨概率">
-  <img src="docs/dark.png" width="300" alt="深色背景下的同一张天气卡，文字和细边随背景调整">
-</p>
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/glass-still.png">
+  <img src="docs/glass-in-motion.webp" width="736" alt="固定的天气卡后方，青紫色光带与暖色圆盘缓缓移动；沿着光带看，可以对照玻璃内外的颜色和边缘折射。">
+</picture>
 
-*两张图来自固定的演示预报和生成的背景，不是实时天气，也不是用户桌面截图。*
+**顺着那根细金线看：** 卡片外是原来的底色，进入玻璃后颜色变柔，穿过边缘时会有一小段错位。[查看静帧](docs/glass-still.png)
+
+<img src="docs/edge-study.png" width="736" alt="同一帧右上角的两倍放大对照：左侧只有背景，右侧叠上玻璃，可对照暖色圆盘边缘、细线和卡片圆角。">
+
+左边是裸背景，右边是盖上卡片后的同一位置，均放大两倍。两张演示都使用 v0.1.0 的材质和界面代码、固定预报和合成背景逐帧离屏渲染；没有后期添加反光或模糊，也不是桌面录屏。[制作说明](tools/showcase/README.md)
 
 ### 少带一个运行时，多用一点系统能力
 
