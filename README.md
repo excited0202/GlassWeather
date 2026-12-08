@@ -2,7 +2,28 @@
 
 **让任务栏只多一个温度，把细节留给点开的那一刻。**
 
-GlassWeather 是一个 Windows 通知区天气小工具。平时只显示带单位的气温，不占桌面；轻点温度，一张随背景变色的玻璃卡片在任务栏旁展开。当天高低温、逐小时气温曲线和接下来几小时的降雨概率，都在这一张卡片里。
+**[⬇ 下载 Windows 版（免安装 ZIP）](https://github.com/excited0202/GlassWeather/releases/download/v0.1.0/GlassWeather-v0.1.0-win-x64.zip)**
+
+已在 Windows 11（64 位）验证。当前版本显示**厦门市思明区**的天气，暂不支持切换城市。
+
+### 第一次使用
+
+1. **下载并解压。** 点上面的下载链接，在「下载」文件夹找到 `GlassWeather-v0.1.0-win-x64.zip`，右键选「全部解压缩…」。
+2. **双击运行。** 打开解压后的文件夹，双击 `GlassWeather.exe`。如果看不到 `.exe` 后缀，就双击名为 **GlassWeather**、类型为「应用程序」的文件。不需要安装，也不用输入命令。
+3. **去时钟旁找温度。** 启动时不会弹出主窗口。在屏幕右下角点击温度数字，就能看到天气卡片。没看到？点时钟旁的 **∧** 展开隐藏图标，温度可能在那里。
+
+<details>
+<summary>下载到的是代码，或想退出程序？</summary>
+
+- 如果解压后只看到 `.cs`、`.xaml` 等文件，你下载的是源码。回到本页点上面的 **下载 Windows 版**；不需要点 GitHub 的绿色 `Code` 按钮，也不用选 `Source code`。
+- 再点温度或按 **Esc** 只会收起卡片。要完全退出，右键温度图标 →「退出」。程序默认不会设置开机自启，下次使用时再双击即可。
+- 此版本未做代码签名。如果 Windows 提示发布者未知，请先核对文件来自[本项目发布页](https://github.com/excited0202/GlassWeather/releases/tag/v0.1.0)；不需要关闭系统安全防护。
+
+</details>
+
+### 运行起来是什么样？
+
+平时只在任务栏显示带单位的气温，不占桌面；点开后，当天高低温、逐小时气温曲线和接下来几小时的降雨概率，都在一张随背景变色的玻璃卡片里。
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/glass-still.png">
@@ -21,7 +42,8 @@ GlassWeather 是一个 Windows 通知区天气小工具。平时只显示带单�
 - **玻璃要透光，天气要读得清。** 背后的桌面直接透过卡片；程序对边缘附近的窄条取色，近似折射与散射。左上角只留一条细反光；背后是密集文字时，气温和图表会获得更多衬色。这是受 Liquid Glass 启发的 Windows 实现，不是 Apple 的原生材质。
 - **动效跟手，也懂得停下。** 展开和收起可以中途反向，不必等上一段动画结束；收起后停止背景取样。气象数据的刷新与玻璃的实时响应彼此独立。
 
-### 构建与使用
+<details>
+<summary>开发者：从源码构建（下载成品的用户无需操作）</summary>
 
 已在 Windows 11 x64 验证。需要系统提供的 **.NET Framework 4.x（含 WPF 和 64 位 C# 编译器）** 以及 Windows PowerShell。无需安装 Visual Studio 或还原包。在源码目录运行：
 
@@ -32,7 +54,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 脚本在临时目录编译，将单个 `GlassWeather.exe` 放回源码目录。`-ExecutionPolicy` 只作用于这次 PowerShell 进程。
 
-点击通知区的温度打开或收起；按 **Esc** 也能收起。右键可刷新或退出。如果 Windows 把图标放进了 **∧**，可在「设置 → 个性化 → 任务栏」里调整通知区显示。程序本身不会注册开机启动。
+</details>
 
 ### 数据与隐私
 
