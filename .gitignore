@@ -1,0 +1,10 @@
+*.exe
+*.pdb
+*.avi
+*.mp4
+*.log
+*.zip
+forecast.json
+.vs/
+bin/
+obj/

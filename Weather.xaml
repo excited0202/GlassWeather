@@ -1,0 +1,69 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="思明天气" Width="342" Height="426" WindowStyle="None" AllowsTransparency="True" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True" Background="Transparent" FontFamily="MiSans, Microsoft YaHei UI" Foreground="White" UseLayoutRounding="True" TextOptions.TextRenderingMode="Grayscale" TextOptions.TextHintingMode="Fixed" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <LinearGradientBrush x:Key="BrightBackdropRim" StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#49262626"/><GradientStop Color="#39303030" Offset=".53"/><GradientStop Color="#55262626" Offset="1"/></LinearGradientBrush>
+    <LinearGradientBrush x:Key="DarkBackdropRim" StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#56FFFFFF"/><GradientStop Color="#12000000" Offset=".40"/><GradientStop Color="#0CFFFFFF" Offset=".72"/><GradientStop Color="#39202020" Offset="1"/></LinearGradientBrush>
+    <!-- At rest: shell radius 28 minus horizontal inset 18 gives panel radius 10.
+         Compensating padding keeps chart labels on their original text grid. -->
+    <Style x:Key="ForecastPanel" TargetType="Border">
+      <Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="18,8"/>
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="{DynamicResource GlassLine}"/>
+      <Setter Property="Background" Value="{DynamicResource GlassPanel}"/>
+    </Style>
+    <CornerRadius x:Key="ActionCurve">8</CornerRadius>
+    <Style TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="FontFamily" Value="{Binding FontFamily, RelativeSource={RelativeSource AncestorType=Window}}"/>
+      <Setter Property="Foreground" Value="{DynamicResource GlassInk}"/><Setter Property="Background" Value="{DynamicResource ControlWash}"/><Setter Property="Padding" Value="0"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Grid Background="Transparent"><Border Name="Surface" Margin="{TemplateBinding Padding}" CornerRadius="{DynamicResource ActionCurve}" Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource ControlHover}"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource ControlPressed}"/></Trigger>
+          <MultiTrigger><MultiTrigger.Conditions>
+            <Condition Property="IsFocused" Value="True"/>
+            <Condition Property="Tag" Value="keyboard"/>
+          </MultiTrigger.Conditions><Setter TargetName="Surface" Property="BorderBrush" Value="{Binding Foreground,RelativeSource={RelativeSource TemplatedParent}}"/></MultiTrigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".5"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+  </Window.Resources>
+  <Grid Name="Glass">
+    <Grid Name="Bubble" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+    <Path Name="Rim" Stretch="None" StrokeThickness=".8" StrokeLineJoin="Round" IsHitTestVisible="False"/>
+    </Grid>
+    <Grid Name="Body"><Grid Margin="24,18">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Border Grid.RowSpan="2" Background="{DynamicResource TypeVeil}" Margin="-10,-7,35,2" IsHitTestVisible="False"/>
+        <Border Grid.Row="4" Background="{DynamicResource TypeVeil}" Margin="-6,3,-4,-4" IsHitTestVisible="False"/>
+        <TextBlock Text="厦门 / 思明区" VerticalAlignment="Center" FontSize="15"/>
+        <Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Name="Temp" FontSize="60" FontWeight="Normal" VerticalAlignment="Center"/><StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="10,4,0,0"><TextBlock Name="Condition" FontSize="16"/><TextBlock Name="Feels" Margin="0,2,0,0" FontSize="12"/></StackPanel><ContentControl Name="Symbol" Grid.Column="2" VerticalAlignment="Center" Width="49" Height="49"/></Grid>
+        <Border Name="ChartPanel" Grid.Row="2" Style="{StaticResource ForecastPanel}" Margin="-6,0,-6,6">
+          <StackPanel>
+            <DockPanel><TextBlock Name="DailyRange" DockPanel.Dock="Right" FontSize="12" FontWeight="SemiBold"/><TextBlock Name="ChartTitle" FontSize="12"/></DockPanel>
+            <Viewbox Stretch="Uniform" Margin="0,3,0,0"><Grid Width="266" Height="80"><Canvas Name="Trend" Background="Transparent"/><Canvas Name="GraphInk"/></Grid></Viewbox>
+          </StackPanel>
+        </Border>
+        <Border Name="RainPanel" Grid.Row="3" Style="{StaticResource ForecastPanel}" Margin="-6,0,-6,0"><StackPanel><TextBlock Text="逐小时降雨概率" FontSize="12"/><UniformGrid Name="Hours" Rows="1" Margin="0,5,0,0"/></StackPanel></Border>
+        <Grid Grid.Row="4" Margin="0,9,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <StackPanel Name="UpdateGroup" Orientation="Horizontal" VerticalAlignment="Center">
+            <TextBlock Name="Stamp" VerticalAlignment="Center" FontSize="11" ToolTip="Open-Meteo · 数据时间为北京时间 · 字体：小米 MiSans"/>
+            <Button Name="Refresh" Width="30" Height="30" Padding="4" Background="Transparent" BorderBrush="Transparent" TabIndex="1" ToolTip="刷新天气" AutomationProperties.Name="刷新天气">
+              <Button.Resources><CornerRadius x:Key="ActionCurve">11</CornerRadius></Button.Resources>
+              <Grid Name="RefreshGlyph" Width="16" Height="16" RenderTransformOrigin="0.5,0.5">
+                <Grid.RenderTransform><RotateTransform/></Grid.RenderTransform>
+                <Path Stroke="{DynamicResource GlassInk}" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M 12.45,5.6 A 5.05,5.05 0 1 0 13,9.1 M 12.6,2.55 L 12.6,5.85 L 9.3,5.85"/>
+              </Grid>
+            </Button>
+          </StackPanel>
+          <DockPanel Name="Actions" Grid.Column="1" VerticalAlignment="Center"><Button Name="SystemWeather" Height="28" Padding="0" BorderBrush="{DynamicResource GlassLine}" TabIndex="2" AutomationProperties.Name="打开系统天气"><TextBlock Margin="9,0" Text="打开系统天气 ↗"/></Button></DockPanel>
+        </Grid>
+      </Grid>
+      <!-- At rest the centre is 28 units from both edges, the centre of the shell corner. -->
+      <Button Name="CloseCard" HorizontalAlignment="Right" VerticalAlignment="Top" Width="36" Height="36" Margin="0,10,10,0" Padding="6" BorderBrush="Transparent" TabIndex="0" ToolTip="收起天气卡片（Esc）" AutomationProperties.Name="收起天气卡片">
+        <Button.Resources><CornerRadius x:Key="ActionCurve">12</CornerRadius></Button.Resources>
+        <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="10" Text="&#xE8BB;"/>
+      </Button>
+    </Grid>
+  </Grid>
+</Window>
