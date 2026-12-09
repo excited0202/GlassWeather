@@ -66,7 +66,7 @@ internal sealed class LiveBackdrop {
     }
     internal sealed class Field {
         internal int w,h,pitch;internal byte[] rgb;
-        internal double luma;internal bool light,busy;
+        internal double luma,tone,detail;internal bool light,busy;
         internal int At(int side,int along,int deep){
             along=Math.Max(0,Math.Min((side<2?w:h)-1,along));
             return ((side*Band+Math.Max(0,Math.Min(Band-1,deep)))*pitch+along)*4;
@@ -128,7 +128,25 @@ internal sealed class LiveBackdrop {
         for(int side=0;side<4;side++)for(int i=0;i<(side<2?w:h);i+=4){
             int k=f.At(side,i,2);sum+=f.rgb[k]*.0722+f.rgb[k+1]*.7152+f.rgb[k+2]*.2126;n++;
         }
-        f.luma=sum/n;f.light=f.luma>(previous?126:144);return f;
+        f.luma=sum/n;f.light=f.luma>(previous?126:144);
+        // The ink can choose a polarity. The large glass surface need not.
+        double u=Math.Max(0,Math.Min(1,(f.luma-92)/89));
+        f.tone=u*u*(3-2*u);f.detail=f.busy?1:0;return f;
+    }
+    // Per visible session, not per sampled bitmap. Advance the old trajectory
+    // before retargeting, even when a second switch arrives between frames.
+    internal sealed class Adaptation {
+        internal bool Moving;bool ready;double t0,a,b,goal,detailGoal;
+        internal void Step(Field f,double now,bool animate){
+            double dest=f.tone,density=f.detail;
+            if(!ready||!animate){ready=true;Moving=false;a=goal=dest;b=detailGoal=density;t0=now;return;}
+            double u=Math.Max(0,Math.Min(1,(now-t0)/.24)),s=u*u*(3-2*u);
+            f.tone=a+(goal-a)*s;f.detail=b+(detailGoal-b)*s;
+            if(Math.Abs(dest-goal)>.025 || (dest!=goal && (dest==0||dest==1)) || detailGoal!=density){
+                a=f.tone;b=f.detail;t0=now;goal=dest;detailGoal=density;u=0;
+            }
+            Moving=u<1 && (Math.Abs(f.tone-goal)>.00001 || Math.Abs(f.detail-detailGoal)>.00001);
+        }
     }
     static byte[] Bytes(Bitmap b){
         var d=b.LockBits(new Rectangle(0,0,b.Width,b.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
@@ -159,26 +177,30 @@ internal sealed class LiveBackdrop {
                 double t=Math.Max(0,1-depth/4.6),lip=Math.Sin(Math.PI*.78*t);
                 // The vector stroke is the only white highlight. Refraction has
                 // its own short falloff, so the upper corner never gets a second white band.
-                double spill=Math.Pow(1-depth/7,2),power=Math.Max(lip,spill*.12);
+                double shoulder=Math.Max(0,1-depth/6.5);
+                double power=.68*lip+.32*shoulder*shoulder*(3-2*shoulder);
                 int dist=(int)Math.Round((Band-1)*Math.Sin(t*Math.PI*.82));
                 map.Add(new Edge{k=k,h=f.At(hor,(int)(px+nx*5*s*(vert==2?-1:1)),dist),
                     v=f.At(vert,(int)(py+ny*5*s*(hor==0?-1:1)),dist),nx=(float)nx,
-                    blend=(float)(.94*power),
+                    blend=(float)(.70*power),
                     glint=(float)(-.11*((hor==1?ny:0)+(vert==3?nx:0))*Math.Exp(-Math.Pow((depth-.85)/.65,2))),
                     alpha=(byte)Math.Round(178*power)});
             }
             edges=map.ToArray();
         }
-        byte[] substrate,lastGrid;bool lastLight,lastBusy,pending;long nextTint;
+        byte[] substrate,lastGrid;int lastTone=-1,lastDensity=-1;bool pending;long nextTint;
         internal bool TintDue(){return pending && System.Diagnostics.Stopwatch.GetTimestamp()>=nextTint;}
         internal BitmapSource Render(Field f){
             // Fold the broad scatter and the bevel into ONE uploaded texture.
             // Interpolate just nine colour stops per row (fixed point in the hot loop).
             const int cols=9,rows=11;
-            int skin=f.light?32:27,scatter=f.busy?99:80;
-            int alpha=skin+(scatter*(255-skin)+127)/255,core=f.light?250:22;
+            // On a busy background carry type contrast in the shell itself.
+            // The existing animated outline owns the tint, refraction and corners.
+            int tone=(int)Math.Round(f.tone*255),density=(int)Math.Round(f.detail*255);
+            int skin=(int)Math.Round(27+5*f.tone+(84+7*f.tone)*f.detail),scatter=(int)Math.Round(80+19*f.detail);
+            int alpha=skin+(scatter*(255-skin)+127)/255,core=(int)Math.Round(22+228*f.tone);
             long now=System.Diagnostics.Stopwatch.GetTimestamp();
-            bool reset=substrate==null || f.light!=lastLight || f.busy!=lastBusy;
+            bool reset=substrate==null || tone!=lastTone || density!=lastDensity;
             if(reset || now>=nextTint){
                 pending=false;
                 nextTint=now+System.Diagnostics.Stopwatch.Frequency/8;
@@ -200,7 +222,7 @@ internal sealed class LiveBackdrop {
                     for(int x=0;x<len;x++){substrate[k++]=(byte)(b>>16);substrate[k++]=(byte)(g>>16);substrate[k++]=(byte)(r>>16);substrate[k++]=(byte)alpha;b+=db;g+=dg;r+=dr;}
                 }
             }
-                    lastGrid=grid;lastLight=f.light;lastBusy=f.busy;
+                    lastGrid=grid;lastTone=tone;lastDensity=density;
                 }
             }else pending=true;
             var px=(byte[])substrate.Clone();
@@ -216,6 +238,31 @@ internal sealed class LiveBackdrop {
         }
     }
     static readonly object cacheLock=new object();static Plan cached;
+    internal static void CheckAdaptation(){
+        const int size=96;var adapt=new Adaptation();
+        var f=new Field{w=size,h=size,pitch=size,rgb=new byte[size*Band*4*4]};var plan=new Plan(f,1);
+        Func<double,bool,bool,int[]> frame=(time,bright,animate)=>{
+            f.tone=bright?1:0;f.detail=bright?1:0;adapt.Step(f,time,animate);
+            // Hot red surroundings, not the interior pixel. Refraction must be
+            // visible in the very first frame, before the slower tint moves.
+            for(int i=0;i<f.rgb.Length;i+=4)f.rgb[i+2]=(byte)(bright?255:0);
+            var bmp=plan.Render(f);int w=bmp.PixelWidth,h=bmp.PixelHeight;var row=new byte[w*4];
+            bmp.CopyPixels(new System.Windows.Int32Rect(0,h/2,w,1),row,w*4,0);
+            return new[]{row[2*4+2]-row[2*4+1],(int)row[(w/2)*4+1],(int)row[(w/2)*4+3]};
+        };
+        var start=frame(0,false,true);var edge=frame(.10,true,true);
+        if(f.tone!=0 || edge[0]<60 || edge[0]>210 || Math.Abs(edge[1]-start[1])>3)
+            throw new InvalidOperationException("Edge did not retain both live refraction and material tint");
+        frame(.19,true,true);double before=f.tone;var middle=frame(.20,true,true);
+        double pivot=f.tone;var reverse=frame(.20,false,true);
+        if(before<=0||pivot<=before||pivot>=1||Math.Abs(f.tone-pivot)>.0001||middle[2]!=reverse[2])
+            throw new InvalidOperationException("Retarget jumped at the reversal");
+        frame(.27,false,true);if(f.tone>=pivot||f.tone<=0)throw new InvalidOperationException("Missed mid-flight reversal");
+        double again=f.tone;frame(.27,true,true);if(Math.Abs(f.tone-again)>.0001)throw new InvalidOperationException("Second reversal jumped");
+        frame(.52,true,true);if(adapt.Moving||f.tone!=1||f.detail!=1)throw new InvalidOperationException("Adaptation failed to settle");
+        frame(.53,false,false);if(adapt.Moving||f.tone!=0)throw new InvalidOperationException("Reduced motion ignored");
+        Console.Error.WriteLine("Material: live bevel and tinted rim, two continuous reversals, settled endpoint and reduced motion verified");
+    }
     internal static bool TintDue(){lock(cacheLock){if(cached==null)return false;lock(cached)return cached.TintDue();}}
     // Small, broad colour field estimated from the existing perimeter samples.
     // It scatters ambient colour, while fine desktop detail passes only through
@@ -241,7 +288,7 @@ internal sealed class LiveBackdrop {
                 double ambient=.5*((1-v)*rails[0,x,c]+v*rails[1,x,c]+(1-u)*rails[2,y,c]+u*rails[3,y,c]);
                 // Peripheral colour is a lighting cue, not an image of the
                 // covered desktop: keep its cast subtle even beside saturated windows.
-                px[k+c]=(byte)(.30*ambient+.70*(f.light?248:25));
+                px[k+c]=(byte)(.30*ambient+.70*(25+223*f.tone));
             }
         }
         return px;

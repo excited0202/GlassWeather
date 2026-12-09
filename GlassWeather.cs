@@ -100,28 +100,66 @@ public class GlassWeather {
         foreach(string h in f.hourly.time) DateTime.Parse(h,CultureInfo.InvariantCulture);
         return f;
     }
-    static void SetInk(Window win,bool light){
-        var rim=(GlassPath)win.FindName("Rim");
-        rim.Stroke=(M.Brush)win.FindResource(light?"BrightBackdropRim":"DarkBackdropRim");
-        rim.StrokeThickness=light?.84:.64;
-        win.Foreground=light?M.Brushes.Black:M.Brushes.White;
-        win.Resources["GlassInk"]=win.Foreground;
-        byte tone=light?(byte)0:(byte)255;
-        win.Resources["ControlWash"]=new M.SolidColorBrush(M.Color.FromArgb(light?(byte)18:(byte)31,tone,tone,tone));
-        win.Resources["ControlHover"]=new M.SolidColorBrush(M.Color.FromArgb(light?(byte)33:(byte)48,tone,tone,tone));
-        win.Resources["ControlPressed"]=new M.SolidColorBrush(M.Color.FromArgb(light?(byte)49:(byte)67,tone,tone,tone));
-        win.Resources["GlassPlot"]=light?M.Brushes.DarkSlateGray:M.Brushes.LightCyan;
-        win.Resources["GlassNow"]=light?M.Brushes.SaddleBrown:M.Brushes.LightGoldenrodYellow;
-        win.Resources["GlassLine"]=new M.SolidColorBrush(light?M.Color.FromArgb(36,0,0,0):M.Color.FromArgb(58,255,255,255));
-        SetLocalContrast(win,light,false);
+    // Modify only foreground colours; no opacity animation on the window or text.
+    // Sample the currently presented brush on reversal, not its old destination.
+    static M.SolidColorBrush InkBrush(Window win,string key,M.Color dest,bool animate,int ms){
+        var old=win.Resources[key] as M.SolidColorBrush;
+        var brush=new M.SolidColorBrush(dest);
+        if(animate && old!=null && old.Color!=dest){
+            var from=old.Color;
+            // WPF may not tick a newly attached clock until the next render.
+            // Its base value must also be the visible colour during that gap.
+            brush.Color=from;
+            // Short perceptual (sRGB) ramp. The middle moves fastest so small
+            // type spends little time close to the background luminance.
+            var anim=new ColorAnimationUsingKeyFrames{Duration=TimeSpan.FromMilliseconds(ms)};
+            for(int i=0;i<=8;i++){
+                double t=i/8.0;
+                anim.KeyFrames.Add(new LinearColorKeyFrame(Mix(from,dest,t*t*(3-2*t)),
+                    KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms*t))));
+            }
+            anim.Completed+=(s,e)=>{brush.Color=dest;brush.BeginAnimation(M.SolidColorBrush.ColorProperty,null);};
+            brush.BeginAnimation(M.SolidColorBrush.ColorProperty,anim);
+        }else brush.Freeze();
+        win.Resources[key]=brush;return brush;
     }
-    static void SetLocalContrast(Window win,bool light,bool busy){
-        byte tone=light?(byte)250:(byte)22;
-        win.Resources["GlassPanel"]=new M.SolidColorBrush(M.Color.FromArgb((byte)(busy?194:38),tone,tone,tone));
-        var veil=new M.RadialGradientBrush(M.Color.FromArgb((byte)(busy?208:30),tone,tone,tone),M.Color.FromArgb(0,tone,tone,tone));
-        veil.Center=veil.GradientOrigin=new System.Windows.Point(.30,.50);veil.RadiusX=.72;veil.RadiusY=.80;
-        veil.GradientStops.Insert(1,new M.GradientStop(M.Color.FromArgb((byte)(busy?185:18),tone,tone,tone),.52));
-        veil.Freeze();win.Resources["TypeVeil"]=veil;
+    static void SetInk(Window win,bool light,bool animate=false){
+        win.Foreground=InkBrush(win,"GlassInk",light?M.Colors.Black:M.Colors.White,animate,145);
+        byte tone=light?(byte)0:(byte)255;
+        InkBrush(win,"ControlWash",M.Color.FromArgb(light?(byte)18:(byte)31,tone,tone,tone),animate,180);
+        InkBrush(win,"ControlHover",M.Color.FromArgb(light?(byte)33:(byte)48,tone,tone,tone),animate,180);
+        InkBrush(win,"ControlPressed",M.Color.FromArgb(light?(byte)49:(byte)67,tone,tone,tone),animate,180);
+        InkBrush(win,"GlassLine",light?M.Color.FromArgb(36,0,0,0):M.Color.FromArgb(58,255,255,255),animate,180);
+    }
+    static M.Color Mix(M.Color a,M.Color b,double t){
+        return M.Color.FromArgb((byte)Math.Round(a.A+(b.A-a.A)*t),(byte)Math.Round(a.R+(b.R-a.R)*t),
+            (byte)Math.Round(a.G+(b.G-a.G)*t),(byte)Math.Round(a.B+(b.B-a.B)*t));
+    }
+    static M.Color At(M.GradientStopCollection stops,double p){
+        for(int i=1;i<stops.Count;i++)if(p<=stops[i].Offset)
+            return Mix(stops[i-1].Color,stops[i].Color,(p-stops[i-1].Offset)/(stops[i].Offset-stops[i-1].Offset));
+        return stops[stops.Count-1].Color;
+    }
+    int rimShade=-1,panelKey=-1;bool? panelInk;
+    void FinishSurface(double tone,double detail){
+        int shade=(int)Math.Round(tone*100),key=shade*256+(int)Math.Round(detail*156);
+        if(key!=panelKey){
+            byte v=(byte)Math.Round(22+228*tone);
+            var fill=new M.SolidColorBrush(M.Color.FromArgb((byte)(38+key%256),v,v,v));
+            fill.Freeze();card.Resources["GlassPanel"]=fill;panelKey=key;
+        }
+        if(shade==rimShade)return;
+        var rim=Get<GlassPath>("Rim");
+        var dark=(M.LinearGradientBrush)card.FindResource("DarkBackdropRim");
+        var bright=(M.LinearGradientBrush)card.FindResource("BrightBackdropRim");
+        if(shade==0 || shade==100)rim.Stroke=shade==0?dark:bright;
+        else{
+            var br=new M.LinearGradientBrush{StartPoint=bright.StartPoint,EndPoint=bright.EndPoint};
+            foreach(double x in new[]{0,.40,.53,.72,1})
+                br.GradientStops.Add(new M.GradientStop(Mix(At(dark.GradientStops,x),At(bright.GradientStops,x),tone),x));
+            br.Freeze();rim.Stroke=br;
+        }
+        rim.StrokeThickness=.64+.20*tone;rimShade=shade;
     }
     bool ApplyGlass(Bitmap bg,double scale){
         var field=LiveBackdrop.Read(new LiveBackdrop.Box{right=bg.Width,bottom=bg.Height},bg,lastTone??true);
@@ -133,11 +171,24 @@ public class GlassWeather {
         internal M.Brush image;
     }
     Feed active;bool? lastTone;LiveBackdrop.Field previous;
-    void InstallLens(LiveBackdrop.Field field,M.Brush image){
+    void InstallLens(LiveBackdrop.Field field,M.Brush image,bool live=false){
         Get<GlassPath>("Rim").Fill=image;
-        bool changeInk=lastTone!=field.light;
-        if(changeInk){SetInk(card,field.light);lastTone=field.light;}
-        if(changeInk || previous==null || previous.busy!=field.busy)SetLocalContrast(card,field.light,field.busy);
+        double skin=27+5*field.tone+(84+7*field.tone)*field.detail,scatter=80+19*field.detail;
+        double coverage=(skin+scatter*(1-skin/255))/255,baseLuma=22+228*field.tone;
+        double visible=baseLuma*coverage+field.luma*(1-coverage);
+        bool ink=visible>(lastTone==true?112:125);
+        bool animate=live && previous!=null && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast;
+        if(lastTone!=ink){SetInk(card,ink,animate);lastTone=ink;}
+        FinishSurface(field.tone,field.detail);
+        double overlay=(38+156*field.detail)/255;
+        bool chartInk=visible*(1-overlay)+baseLuma*overlay>(panelInk==true?112:125);
+        if(panelInk!=chartInk || previous==null){
+            var chartText=InkBrush(card,"GlassChartInk",chartInk?M.Colors.Black:M.Colors.White,animate,130);
+            foreach(string name in new[]{"ChartPanel","RainPanel"})
+                System.Windows.Documents.TextElement.SetForeground(Get<Border>(name),chartText);
+            InkBrush(card,"GlassPlot",chartInk?M.Colors.DarkSlateGray:M.Colors.LightCyan,animate,165);
+            InkBrush(card,"GlassNow",chartInk?M.Colors.SaddleBrown:M.Colors.LightGoldenrodYellow,animate,165);panelInk=chartInk;
+        }
         previous=field;
     }
     void WireBackdrop(){
@@ -160,12 +211,13 @@ public class GlassWeather {
         card.Dispatcher.BeginInvoke(DispatcherPriority.Render,new Action(()=>{
             lock(feed){feed.queued=false;f=feed.field;image=feed.image;feed.image=null;}
             if(active!=feed || feed.stopped || !card.IsVisible)return;
-            if(f==null)NeutralLens();else InstallLens(f,image);
+            if(f==null)NeutralLens();else InstallLens(f,image,true);
         }));
     }
     void SampleLoop(Feed feed,IntPtr hwnd,double scale,bool light){
         var ctx=SetThreadDpiAwarenessContext(new IntPtr(-4));
         try{using(var surface=new LiveBackdrop.Surface()){
+            var adapt=new LiveBackdrop.Adaptation();var elapsed=Stopwatch.StartNew();
             LiveBackdrop.Field last=null;int unchanged=0;bool failed=false;
             var clock=new Stopwatch();
             while(!feed.stopped){
@@ -174,7 +226,9 @@ public class GlassWeather {
                     LiveBackdrop.Box rect;if(!LiveBackdrop.GetWindowRect(hwnd,out rect) || rect.right<=rect.left || rect.bottom<=rect.top)break;
                     var field=LiveBackdrop.Read(rect,null,light,last!=null && last.busy,last!=null,surface,scale);
                     if(feed.stopped)break;
-                    if(!LiveBackdrop.Same(last,field) || LiveBackdrop.TintDue()){
+                    bool finishing=adapt.Moving;
+                    adapt.Step(field,elapsed.Elapsed.TotalSeconds,SystemParameters.ClientAreaAnimation);
+                    if(finishing || adapt.Moving || !LiveBackdrop.Same(last,field) || LiveBackdrop.TintDue()){
                         Publish(feed,field,LiveBackdrop.Lens(field,scale));last=field;light=field.light;unchanged=0;
                     }else unchanged=Math.Min(60,unchanged+1);
                     failed=false;
@@ -190,6 +244,7 @@ public class GlassWeather {
     void NeutralLens(){
         previous=null;Get<GlassPath>("Rim").Fill=new M.SolidColorBrush(lastTone==false?M.Color.FromArgb(101,22,22,22):M.Color.FromArgb(105,250,250,250));
         if(lastTone==null){SetInk(card,true);lastTone=true;}
+        FinishSurface(lastTone==true?1:0,0);
     }
     [STAThread] public static int Main(string[] args) {
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
@@ -372,6 +427,7 @@ public class GlassWeather {
         }
     }
     static void Preview(string folder) {
+        LiveBackdrop.CheckAdaptation();
         // QA fixtures only. The normal entry point always uses the forecast service.
         var w=new GlassWeather();w.card=LoadCard();
         var probe=new CardMotion(w.card);
@@ -441,18 +497,19 @@ public class GlassWeather {
                 Console.Error.WriteLine("Corner "+dpiScale+"x: "+partial+" intermediate pixels");
             }
             rimProbe.Fill=initialFill;
-            foreach(string scene in new[]{"light","dark","document","white"}){
-                bool dark=scene=="dark";
+            foreach(string scene in new[]{"light","dark","document","dark-document","white"}){
+                bool dark=scene=="dark" || scene=="dark-document";
+                bool textured=scene=="document" || scene=="dark-document";
                 using(var bg=new Bitmap(width,height,System.Drawing.Imaging.PixelFormat.Format32bppArgb)){
                     using(var g=Graphics.FromImage(bg)){
                         g.Clear(dark?Color.FromArgb(28,33,53):Color.FromArgb(237,232,222));
                         using(var b=new LinearGradientBrush(new Rectangle(0,0,width,height),dark?Color.Indigo:Color.LightBlue,dark?Color.SlateBlue:Color.SandyBrown,45))
                             g.FillEllipse(b,-85,20,395,390);
                         if(scene=="white")g.Clear(Color.White);
-                        if(scene=="document"){
-                            g.Clear(Color.White);
+                        if(textured){
+                            g.Clear(dark?Color.FromArgb(27,30,36):Color.White);
                             using(var font=new Font("Segoe UI",10))
-                                for(int y=0;y<height;y+=18)g.DrawString("Project notes   /   Review meeting   /   09:45",font,Brushes.Black,3,y);
+                                for(int y=0;y<height;y+=18)g.DrawString("Project notes   /   Review meeting   /   09:45",font,dark?Brushes.White:Brushes.Black,3,y);
                         }
                     }
                     if(w.ApplyGlass(bg,1)==dark)throw new InvalidDataException("Unexpected backdrop contrast");
@@ -488,14 +545,21 @@ public class GlassWeather {
                     byte[] sample=new byte[4];
                     pixels.CopyPixels(new Int32Rect(0,0,1,1),sample,4,0);
                     if(sample[3]!=0)throw new Exception("Opaque outer corner");
-                    // The left gutter here intentionally overlaps the hero's local
-                    // veil on a busy document. Probe clear glass on the right.
-                    pixels.CopyPixels(new Int32Rect(width-15,140,1,1),sample,4,0);
-                    if(sample[3]<85||sample[3]>147)throw new Exception("Glass density outside regular-material range: "+sample[3]);
-                    if(scene=="document"){
-                        pixels.CopyPixels(new Int32Rect(30,110,1,1),sample,4,0);
-                        if(sample[3]<130)throw new Exception("Missing local legibility veil on busy document; busy="+w.previous.busy+" alpha="+sample[3]);
+                    // Both text areas should see exactly the same shell as the bare
+                    // right gutter. Probe empty pixels beside the glyphs, not text.
+                    int reference=-1;
+                    foreach(var point in new[]{new System.Drawing.Point(width-15,140),new System.Drawing.Point(39,138),
+                                               new System.Drawing.Point(160,145),new System.Drawing.Point(65,height-19),
+                                               new System.Drawing.Point(175,height-24)}){
+                        pixels.CopyPixels(new Int32Rect(point.X,point.Y,1,1),sample,4,0);
+                        int alpha=sample[3];
+                        if(reference<0)reference=alpha;
+                        if(Math.Abs(reference-alpha)>2)throw new InvalidDataException("Extra backing under text: "+scene+" "+point+" alpha="+alpha+" baseline="+reference);
                     }
+                    if(textured && !w.previous.busy)throw new InvalidDataException("Fixture did not trigger local contrast: "+scene);
+                    if(reference<(w.previous.busy?158:85)||reference>(w.previous.busy?182:147))
+                        throw new InvalidDataException("Unexpected shell density: "+scene+" "+reference);
+                    Console.Error.WriteLine(scene+": header, footer and gutter share shell alpha "+reference);
                     using(var ms=new MemoryStream()){
                         Material.Encode(pixels,ms);ms.Position=0;
                         using(var overlay=new Bitmap(ms))using(var g=Graphics.FromImage(bg))g.DrawImageUnscaled(overlay,0,0);
@@ -509,9 +573,31 @@ public class GlassWeather {
                     }
                 }
             }
+            w.CheckInkCrossing();
             w.CheckControlFeedback();
             w.currentIcon.Dispose();
         }
+    }
+    void CheckInkCrossing(){
+        Func<byte> read=()=>((M.SolidColorBrush)Get<TextBlock>("Temp").Foreground).Color.R;
+        foreach(bool toDark in new[]{true,false}){
+            SetInk(card,!toDark);
+            int start=read(),previousSample=start,mid=-1,largest=0;
+            SetInk(card,toDark,true);
+            if(Math.Abs(read()-start)>2)throw new InvalidDataException("First ink frame jumped");
+            for(int i=0;i<7;i++){
+                Pump(12);int current=read();largest=Math.Max(largest,Math.Abs(current-previousSample));previousSample=current;
+                if(current>15 && current<240){mid=current;break;}
+            }
+            if(mid<0)throw new InvalidDataException("No rendered intermediate text colour");
+            SetInk(card,!toDark,true);
+            if(Math.Abs(read()-mid)>2)throw new InvalidDataException("Ink restarted from an endpoint");
+            Pump(220);
+            if(read()!=start)throw new InvalidDataException("Reversed ink failed to settle");
+            Console.Error.WriteLine("Foreground crossing "+start+" -> "+mid+" -> "+read()+"; largest observed step before reversal "+largest);
+        }
+        SetInk(card,true,false);
+        if(read()!=0 || !((M.SolidColorBrush)card.Foreground).IsFrozen)throw new InvalidDataException("Static accessibility palette was animated");
     }
     void CheckControlFeedback(){
         var close=Get<Button>("CloseCard");
@@ -632,7 +718,7 @@ public class GlassWeather {
             double y=7+tick*46;
             Place(plot,new TextBlock{Text=(tick==0?high:low).ToString("0")+"°",FontSize=10},0,y-6);
             var gridLine=new System.Windows.Shapes.Line {X1=25,X2=258,Y1=y,Y2=y,Opacity=.22};
-            gridLine.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty,"GlassInk");plot.Children.Add(gridLine);
+            gridLine.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty,"GlassChartInk");plot.Children.Add(gridLine);
         }
         System.Windows.Shapes.Polyline line=null;
         for(int hour=0;hour<24;hour++){

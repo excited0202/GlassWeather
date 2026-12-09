@@ -34,8 +34,6 @@
     </Grid>
     <Grid Name="Body"><Grid Margin="24,18">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <Border Grid.RowSpan="2" Background="{DynamicResource TypeVeil}" Margin="-10,-7,35,2" IsHitTestVisible="False"/>
-        <Border Grid.Row="4" Background="{DynamicResource TypeVeil}" Margin="-6,3,-4,-4" IsHitTestVisible="False"/>
         <TextBlock Text="厦门 / 思明区" VerticalAlignment="Center" FontSize="15"/>
         <Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Name="Temp" FontSize="60" FontWeight="Normal" VerticalAlignment="Center"/><StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="10,4,0,0"><TextBlock Name="Condition" FontSize="16"/><TextBlock Name="Feels" Margin="0,2,0,0" FontSize="12"/></StackPanel><ContentControl Name="Symbol" Grid.Column="2" VerticalAlignment="Center" Width="49" Height="49"/></Grid>
         <Border Name="ChartPanel" Grid.Row="2" Style="{StaticResource ForecastPanel}" Margin="-6,0,-6,6">
