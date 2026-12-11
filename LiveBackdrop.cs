@@ -27,6 +27,7 @@ internal sealed class LiveBackdrop {
     [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc,ref Bmi info,uint usage,out IntPtr bits,IntPtr section,uint offset);
     internal sealed class Surface:IDisposable{
         IntPtr dc,dib,bits,original;int width,height,cut;
+        byte[] topBottom,leftRight;
         void Ensure(int w,int h,int gutter){
             if(dc!=IntPtr.Zero && w==width && h==height && cut==gutter)return;
             Dispose();width=w;height=h;cut=gutter;
@@ -46,7 +47,9 @@ internal sealed class LiveBackdrop {
                 if(src==IntPtr.Zero || !BitBlt(dc,0,0,bw,bh,src,rect.left-Band,rect.top-Band,0x00CC0020) || !GdiFlush())
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             }finally{if(src!=IntPtr.Zero)ReleaseDC(IntPtr.Zero,src);}
-            tb=new byte[p*Band*2*4];lr=new byte[(Band*2+2)*h*4];
+            if(topBottom==null||topBottom.Length!=p*Band*2*4)topBottom=new byte[p*Band*2*4];
+            if(leftRight==null||leftRight.Length!=(Band*2+2)*h*4)leftRight=new byte[(Band*2+2)*h*4];
+            tb=topBottom;lr=leftRight;
             for(int i=0;i<Band;i++){
                 Marshal.Copy(IntPtr.Add(bits,(i*bw+Band)*4),tb,i*p*4,w*4);
                 Marshal.Copy(IntPtr.Add(bits,((i+Band+h)*bw+Band)*4),tb,(i+Band)*p*4,w*4);
@@ -61,7 +64,7 @@ internal sealed class LiveBackdrop {
         public void Dispose(){
             if(original!=IntPtr.Zero && original!=new IntPtr(-1))SelectObject(dc,original);
             if(dc!=IntPtr.Zero)DeleteDC(dc);if(dib!=IntPtr.Zero)DeleteObject(dib);
-            original=dc=dib=bits=IntPtr.Zero;
+            original=dc=dib=bits=IntPtr.Zero;topBottom=leftRight=null;
         }
     }
     internal sealed class Field {
@@ -72,10 +75,11 @@ internal sealed class LiveBackdrop {
             return ((side*Band+Math.Max(0,Math.Min(Band-1,deep)))*pitch+along)*4;
         }
     }
-    internal static Field Read(Box r,Bitmap fixture,bool previous,bool wasBusy=false,bool covered=false,Surface surface=null,double scale=1){
+    internal static Field Read(Box r,Bitmap fixture,bool previous,bool wasBusy=false,bool covered=false,Surface surface=null,double scale=1,byte[] reuse=null){
         int w=r.right-r.left,h=r.bottom-r.top,p=Math.Max(w,h);
         if(w<1||h<1||p>8192)throw new ArgumentOutOfRangeException();
-        var f=new Field{w=w,h=h,pitch=p,rgb=new byte[p*Band*4*4]};
+        int nbytes=p*Band*4*4;
+        var f=new Field{w=w,h=h,pitch=p,rgb=reuse!=null && reuse.Length==nbytes?reuse:new byte[nbytes]};
         byte[] tb,lr;
         if(fixture==null){
             // One compositor readback, clipped to the exterior and two 1px gutters.
@@ -154,12 +158,19 @@ internal sealed class LiveBackdrop {
     }
     internal static bool Same(Field a,Field b){
         if(a==null || b==null || a.w!=b.w || a.h!=b.h || a.light!=b.light || a.busy!=b.busy)return false;
-        for(int i=0;i<a.rgb.Length;i+=4)if(a.rgb[i]!=b.rgb[i] || a.rgb[i+1]!=b.rgb[i+1] || a.rgb[i+2]!=b.rgb[i+2])return false;
+        for(int side=0;side<4;side++)for(int d=0;d<Band;d++){
+            int i=a.At(side,0,d),end=i+4*(side<2?a.w:a.h);
+            for(;i<end;i+=4)if(a.rgb[i]!=b.rgb[i] || a.rgb[i+1]!=b.rgb[i+1] || a.rgb[i+2]!=b.rgb[i+2])return false;
+        }
         return true;
     }
     struct Edge {internal int k,h,v;internal float nx,blend,glint;internal byte alpha;}
-    sealed class Plan {
-        internal int w,h,sw,sh;internal double scale;internal Edge[] edges;
+    internal sealed class Frame {
+        internal int w,h;internal double dpiX,dpiY;internal byte[] pixels;
+        internal Field ink;
+    }
+    internal sealed class Plan {
+        internal int w,h,sw,sh;internal double scale;readonly Edge[] edges;
         internal Plan(Field f,double s){
             sw=f.w;sh=f.h;scale=s;w=(int)Math.Ceiling(sw*.8);h=(int)Math.Ceiling(sh*.8);
             var map=new System.Collections.Generic.List<Edge>();
@@ -190,7 +201,7 @@ internal sealed class LiveBackdrop {
         }
         byte[] substrate,lastGrid;int lastTone=-1,lastDensity=-1;bool pending;long nextTint;
         internal bool TintDue(){return pending && System.Diagnostics.Stopwatch.GetTimestamp()>=nextTint;}
-        internal BitmapSource Render(Field f){
+        internal void Draw(Field f,Frame frame){
             // Fold the broad scatter and the bevel into ONE uploaded texture.
             // Interpolate just nine colour stops per row (fixed point in the hot loop).
             const int cols=9,rows=11;
@@ -225,7 +236,8 @@ internal sealed class LiveBackdrop {
                     lastGrid=grid;lastTone=tone;lastDensity=density;
                 }
             }else pending=true;
-            var px=(byte[])substrate.Clone();
+            if(frame.pixels==null||frame.pixels.Length!=substrate.Length)frame.pixels=new byte[substrate.Length];
+            var px=frame.pixels;Buffer.BlockCopy(substrate,0,px,0,px.Length);
             foreach(var e in edges){
                 for(int c=0;c<3;c++){
                     float sample=f.rgb[e.h+c]*(1-e.nx)+f.rgb[e.v+c]*e.nx;
@@ -234,10 +246,15 @@ internal sealed class LiveBackdrop {
                 }
                 px[e.k+3]=(byte)(alpha+((255-alpha)*e.alpha+100)/200);
             }
-            var bmp=BitmapSource.Create(w,h,96*scale*w/sw,96*scale*h/sh,PixelFormats.Bgra32,null,px,w*4);bmp.Freeze();return bmp;
+            frame.w=w;frame.h=h;frame.dpiX=96*scale*w/sw;frame.dpiY=96*scale*h/sh;
+            // Publish only scalar appearance values; sampled strips stay worker-owned.
+            frame.ink=new Field{light=f.light,busy=f.busy,luma=f.luma,tone=f.tone,detail=f.detail};
+        }
+        internal BitmapSource Render(Field f){
+            var frame=new Frame();Draw(f,frame);
+            var bmp=BitmapSource.Create(w,h,frame.dpiX,frame.dpiY,PixelFormats.Bgra32,null,frame.pixels,w*4);bmp.Freeze();return bmp;
         }
     }
-    static readonly object cacheLock=new object();static Plan cached;
     internal static void CheckAdaptation(){
         const int size=96;var adapt=new Adaptation();
         var f=new Field{w=size,h=size,pitch=size,rgb=new byte[size*Band*4*4]};var plan=new Plan(f,1);
@@ -263,7 +280,6 @@ internal sealed class LiveBackdrop {
         frame(.53,false,false);if(adapt.Moving||f.tone!=0)throw new InvalidOperationException("Reduced motion ignored");
         Console.Error.WriteLine("Material: live bevel and tinted rim, two continuous reversals, settled endpoint and reduced motion verified");
     }
-    internal static bool TintDue(){lock(cacheLock){if(cached==null)return false;lock(cached)return cached.TintDue();}}
     // Small, broad colour field estimated from the existing perimeter samples.
     // It scatters ambient colour, while fine desktop detail passes only through
     // the direct channel. No screen grabs, new polling or capture of card content.
@@ -294,10 +310,7 @@ internal sealed class LiveBackdrop {
         return px;
     }
     internal static System.Windows.Media.Brush Lens(Field f,double s){
-        Plan p;lock(cacheLock){
-            if(cached==null || cached.sw!=f.w || cached.sh!=f.h || Math.Abs(cached.scale-s)>.001)cached=new Plan(f,s);
-            p=cached;
-        }
-        lock(p){var brush=new ImageBrush(p.Render(f)){Stretch=Stretch.Fill};brush.Freeze();return brush;}
+        // Detached preview/fixture path only. The live sampler owns its plan per opening.
+        var brush=new ImageBrush(new Plan(f,s).Render(f)){Stretch=Stretch.Fill};brush.Freeze();return brush;
     }
 }

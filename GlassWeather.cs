@@ -167,8 +167,11 @@ public class GlassWeather {
     }
     sealed class Feed{
         internal volatile bool stopped;internal bool queued;
-        internal LiveBackdrop.Field field;
-        internal M.Brush image;
+        internal LiveBackdrop.Frame pending;
+        internal readonly System.Collections.Generic.Stack<LiveBackdrop.Frame> free=new System.Collections.Generic.Stack<LiveBackdrop.Frame>(3);
+        // UI thread only. Do not freeze: this texture is updated in place.
+        internal M.Imaging.WriteableBitmap bitmap;internal M.ImageBrush brush;
+        internal LiveBackdrop.Frame Rent(){lock(this){return free.Count==0?new LiveBackdrop.Frame():free.Pop();}}
     }
     Feed active;bool? lastTone;LiveBackdrop.Field previous;
     void InstallLens(LiveBackdrop.Field field,M.Brush image,bool live=false){
@@ -201,39 +204,56 @@ public class GlassWeather {
         };
     }
     void StopBackdrop(){
-        if(active!=null)active.stopped=true;active=null;previous=null;Get<GlassPath>("Rim").Fill=null;
+        var feed=active;active=null;previous=null;Get<GlassPath>("Rim").Fill=null;
+        if(feed!=null){lock(feed){feed.stopped=true;feed.pending=null;feed.free.Clear();}
+            feed.brush=null;feed.bitmap=null;}
     }
-    void Publish(Feed feed,LiveBackdrop.Field f,M.Brush image){
+    void Publish(Feed feed,LiveBackdrop.Frame incoming){
         lock(feed){
             if(feed.stopped)return;
-            feed.field=f;feed.image=image;if(feed.queued)return;feed.queued=true;
+            if(feed.pending!=null)feed.free.Push(feed.pending);
+            feed.pending=incoming;if(feed.queued)return;feed.queued=true;
         }
-        card.Dispatcher.BeginInvoke(DispatcherPriority.Render,new Action(()=>{
-            lock(feed){feed.queued=false;f=feed.field;image=feed.image;feed.image=null;}
-            if(active!=feed || feed.stopped || !card.IsVisible)return;
-            if(f==null)NeutralLens();else InstallLens(f,image,true);
-        }));
+        card.Dispatcher.BeginInvoke(DispatcherPriority.Render,new Action(()=>PresentFrame(feed)));
+    }
+    void PresentFrame(Feed feed){
+        LiveBackdrop.Frame frame;
+        lock(feed){feed.queued=false;frame=feed.pending;feed.pending=null;}
+        if(active!=feed || feed.stopped || !card.IsVisible)return;
+        if(frame==null){NeutralLens();return;}
+        try{
+            var image=feed.bitmap;
+            if(image==null||image.PixelWidth!=frame.w||image.PixelHeight!=frame.h||
+                Math.Abs(image.DpiX-frame.dpiX)>.01||Math.Abs(image.DpiY-frame.dpiY)>.01){
+                feed.bitmap=image=new M.Imaging.WriteableBitmap(frame.w,frame.h,frame.dpiX,frame.dpiY,M.PixelFormats.Bgra32,null);
+                feed.brush=new M.ImageBrush(image){Stretch=M.Stretch.Fill};
+            }
+            image.WritePixels(new Int32Rect(0,0,frame.w,frame.h),frame.pixels,frame.w*4,0);
+            InstallLens(frame.ink,feed.brush,true);
+        }finally{lock(feed){if(!feed.stopped)feed.free.Push(frame);}}
     }
     void SampleLoop(Feed feed,IntPtr hwnd,double scale,bool light){
         var ctx=SetThreadDpiAwarenessContext(new IntPtr(-4));
         try{using(var surface=new LiveBackdrop.Surface()){
             var adapt=new LiveBackdrop.Adaptation();var elapsed=Stopwatch.StartNew();
-            LiveBackdrop.Field last=null;int unchanged=0;bool failed=false;
+            LiveBackdrop.Field last=null;LiveBackdrop.Plan plan=null;byte[] spare=null;int unchanged=0;bool failed=false;
             var clock=new Stopwatch();
             while(!feed.stopped){
                 clock.Restart();
                 try{
                     LiveBackdrop.Box rect;if(!LiveBackdrop.GetWindowRect(hwnd,out rect) || rect.right<=rect.left || rect.bottom<=rect.top)break;
-                    var field=LiveBackdrop.Read(rect,null,light,last!=null && last.busy,last!=null,surface,scale);
+                    var field=LiveBackdrop.Read(rect,null,light,last!=null && last.busy,last!=null,surface,scale,spare);
                     if(feed.stopped)break;
                     bool finishing=adapt.Moving;
                     adapt.Step(field,elapsed.Elapsed.TotalSeconds,SystemParameters.ClientAreaAnimation);
-                    if(finishing || adapt.Moving || !LiveBackdrop.Same(last,field) || LiveBackdrop.TintDue()){
-                        Publish(feed,field,LiveBackdrop.Lens(field,scale));last=field;light=field.light;unchanged=0;
-                    }else unchanged=Math.Min(60,unchanged+1);
+                    if(finishing || adapt.Moving || !LiveBackdrop.Same(last,field) || (plan!=null && plan.TintDue())){
+                        if(plan==null || plan.sw!=field.w || plan.sh!=field.h)plan=new LiveBackdrop.Plan(field,scale);
+                        var frame=feed.Rent();plan.Draw(field,frame);Publish(feed,frame);
+                        spare=last==null?null:last.rgb;last=field;light=field.light;unchanged=0;
+                    }else{spare=field.rgb;unchanged=Math.Min(60,unchanged+1);}
                     failed=false;
                 }catch(System.ComponentModel.Win32Exception){
-                    surface.Dispose();last=null;if(!failed)Publish(feed,null,null);failed=true;
+                    surface.Dispose();last=null;if(!failed)Publish(feed,null);failed=true;
                 }
                 int interval=failed?250:unchanged>=40?48:16;
                 int rest=interval-(int)clock.ElapsedMilliseconds;
@@ -247,6 +267,12 @@ public class GlassWeather {
         FinishSurface(lastTone==true?1:0,0);
     }
     [STAThread] public static int Main(string[] args) {
+        // The framework compiler does not stamp a modern target framework.
+        // Opt in before WPF caches its legacy (session-wide DPI) default.
+        AppContext.SetSwitch("Switch.System.Windows.DoNotScaleForDpiChanges",false);
+        if(args.Length==1 && args[0]=="--size-check"){
+            try{CheckPrimarySize();return 0;}catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
+        }
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
         if(args.Length==2 && (args[0]=="--bench" || args[0]=="--bench-check")){
             try{SetThreadDpiAwarenessContext(new IntPtr(-4));OpticsBench.Run(args[1],args[0]=="--bench-check");return 0;}catch(Exception e){Console.Error.WriteLine(e);return 1;}
@@ -332,21 +358,66 @@ public class GlassWeather {
         StopFrames();if(!motion.Open)card.Hide();
     }
     void Show() {
-        if(card.IsVisible){SetOpen(true);card.Activate();return;}
-        var screen=Forms.Screen.PrimaryScreen.WorkingArea;
-        var hwnd=new WindowInteropHelper(card).EnsureHandle();
-        card.WindowStartupLocation=WindowStartupLocation.Manual;
-        double scale=HwndSource.FromHwnd(hwnd).CompositionTarget.TransformToDevice.M11;
-        int w=(int)Math.Round(card.Width*scale),h=(int)Math.Round(card.Height*scale);
-        int x=screen.Right-w-(int)(10*scale),y=screen.Bottom-h-(int)(8*scale);
-        NeutralLens();
-        card.Left=x/scale;card.Top=y/scale;
-        card.Show();
-        SetWindowPos(hwnd,IntPtr.Zero,x,y,0,0,0x0015);
-        SetOpen(true);
-        card.Activate();
+        PresentOnPrimary(true);
     }
-    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(System.Drawing.Point pt,uint flags);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor,int type,out uint dx,out uint dy);
+    sealed class PrimaryAnchor {
+        internal Rectangle pixels;internal double scale;
+        internal static PrimaryAnchor Read(Window win){
+            var area=Forms.Screen.PrimaryScreen.WorkingArea;
+            var monitor=MonitorFromPoint(new System.Drawing.Point(area.Left+area.Width/2,area.Top+area.Height/2),1);
+            uint dx,dy;
+            Marshal.ThrowExceptionForHR(GetDpiForMonitor(monitor,0,out dx,out dy));
+            double s=dx/96.0;
+            int w=(int)Math.Round(win.Width*s),h=(int)Math.Round(win.Height*dy/96.0);
+            return new PrimaryAnchor{scale=s,pixels=new Rectangle(area.Right-w-(int)Math.Round(10*s),
+                area.Bottom-h-(int)Math.Round(8*dy/96.0),w,h)};
+        }
+        internal void Apply(IntPtr hwnd){
+            if(!SetWindowPos(hwnd,IntPtr.Zero,pixels.X,pixels.Y,pixels.Width,pixels.Height,0x0014))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+    }
+    void PresentOnPrimary(bool activate){
+        var target=PrimaryAnchor.Read(card);
+        card.WindowStartupLocation=WindowStartupLocation.Manual;
+        var hwnd=new WindowInteropHelper(card).EnsureHandle();
+        target.Apply(hwnd); // put the HWND on the target monitor before WPF presents it
+        if(!card.IsVisible){
+            NeutralLens();card.Show();target.Apply(hwnd);
+        }
+        SetOpen(true);
+        if(activate)card.Activate();
+    }
+    [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags);
+    static void CheckPrimarySize(){
+        var w=new GlassWeather();w.card=LoadCard();w.card.ShowActivated=false;
+        w.motion=new CardMotion(w.card);
+        try{
+            for(int pass=0;pass<2;pass++){
+                var hwnd=new WindowInteropHelper(w.card).EnsureHandle();
+                if(pass==1){
+                    var other=Forms.Screen.AllScreens.FirstOrDefault(s=>!s.Primary);
+                    if(other!=null){var a=other.WorkingArea;SetWindowPos(hwnd,IntPtr.Zero,a.Left+16,a.Top+16,0,0,0x15);Pump(100);}
+                }
+                w.PresentOnPrimary(false);Pump(650);
+                var a1=PrimaryAnchor.Read(w.card);LiveBackdrop.Box r;
+                if(!LiveBackdrop.GetWindowRect(hwnd,out r))throw new InvalidDataException("Cannot measure card");
+                var box=Rectangle.FromLTRB(r.left,r.top,r.right,r.bottom);
+                var root=w.Get<Grid>("Glass");var bubble=w.Get<Grid>("Bubble");
+                var p=root.PointToScreen(new System.Windows.Point());
+                var q=root.PointToScreen(new System.Windows.Point(100,100));
+                Console.Error.WriteLine("pass {0}: HWND {1}, expected {2}; content {3}x{4} DIP; 100 DIP = {5}x{6} px",
+                    pass,box,a1.pixels,root.ActualWidth,root.ActualHeight,q.X-p.X,q.Y-p.Y);
+                if(box!=a1.pixels || Math.Abs(q.X-p.X-100*a1.scale)>1 || Math.Abs(q.Y-p.Y-100*a1.scale)>1 ||
+                    Math.Abs(root.ActualWidth-w.card.Width)>1 || Math.Abs(root.ActualHeight-w.card.Height)>1 ||
+                    Math.Abs(bubble.ActualWidth-w.card.Width)>1 || Math.Abs(bubble.ActualHeight-w.card.Height)>1)
+                    throw new InvalidDataException("Incorrect physical or layout size on primary monitor");
+                w.card.Hide();
+            }
+        }finally{w.StopFrames();w.card.Close();}
+    }
     static void Pump(int ms){
         var frame=new DispatcherFrame();
         var delay=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(ms)};
@@ -369,9 +440,13 @@ public class GlassWeather {
             Func<int,int,Color> pixel=(x,y)=>{
                 using(var b=new Bitmap(1,1)){using(var g=Graphics.FromImage(b))g.CopyFromScreen(x,y,0,0,b.Size);return b.GetPixel(0,0);}
             };
+            M.Imaging.WriteableBitmap firstTexture=null;
             foreach(var color in new[]{M.Colors.Black,M.Colors.White,M.Color.FromRgb(24,66,186)}){
                 back.Background=new M.SolidColorBrush(color);Pump(620);
                 if(w.lastTone!=(color==M.Colors.White) || w.previous==null)throw new Exception("Live field/ink failed for "+color);
+                if(w.active.bitmap==null || (firstTexture!=null && w.active.bitmap!=firstTexture))
+                    throw new Exception("Live texture was not reused");
+                firstTexture=w.active.bitmap;
                 var c=pixel((r.left+r.right)/2,(r.top+r.bottom)/2);
                 if(color==M.Colors.White?c.R<205:color==M.Colors.Black?c.R>60:c.B<c.R+42)throw new Exception("No live transmission: "+c);
                 foreach(var off in new[]{new System.Windows.Point(1,1),new System.Windows.Point(2,9),new System.Windows.Point(9,2),new System.Windows.Point(4,4)}){
@@ -389,7 +464,11 @@ public class GlassWeather {
             Console.Error.WriteLine("exterior red -> inside bevel "+rim+"; centre "+centre);
             int rimRed=rim.R-rim.G,coreRed=centre.R-centre.G;
             if(rimRed<55 || coreRed>25 || rimRed-coreRed<55)throw new Exception("Diffuse cast overwhelms spatial refraction");
-            w.card.Hide();if(w.active!=null || w.previous!=null)throw new Exception("Hidden sampling still running");
+            var oldFeed=w.active;
+            w.card.Hide();if(w.active!=null || w.previous!=null || oldFeed.bitmap!=null || oldFeed.brush!=null ||
+                !oldFeed.stopped || oldFeed.pending!=null || oldFeed.free.Count!=0)throw new Exception("Hidden sampler retained live buffers");
+            w.card.Show();Pump(450);
+            if(w.active==oldFeed || w.active.bitmap==null || w.active.bitmap==firstTexture)throw new Exception("Reopen reused retired session");
         }finally{w.StopBackdrop();w.card.Close();back.Close();}
     }
     static void CheckMotionWindow(){
